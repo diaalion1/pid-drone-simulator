@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PID Tuning Sandbox — Drone Altitude Hold</title>
+<style>
+  :root{
+    --bg:#0e1117; --panel:#161b22; --panel2:#1c2230; --line:#2a3140;
+    --text:#e6edf3; --muted:#8b949e;
+    --height:#38bdf8;   /* drone / measured height */
+    --target:#fbbf24;   /* setpoint */
+    --p:#34d399; --i:#60a5fa; --d:#f472b6;
+    --good:#34d399; --warn:#fbbf24; --bad:#f87171;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+    padding:18px;
+  }
+  h1{font-size:20px;margin:0 0 4px}
+  h2{font-size:15px;margin:0 0 10px;color:var(--text)}
+  .sub{color:var(--muted);margin:0 0 16px;max-width:760px}
+  .wrap{max-width:1180px;margin:0 auto}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
+  .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px}
+  .presets{display:flex;flex-wrap:wrap;gap:6px}
+  button{
+    background:var(--panel2);color:var(--text);border:1px solid var(--line);
+    border-radius:8px;padding:7px 11px;cursor:pointer;font-size:13px;font-weight:600;
+  }
+  button:hover{border-color:#3b4456;background:#222a3a}
+  button.run{background:#1f6feb;border-color:#1f6feb;color:#fff}
+  button.preset{background:transparent}
+  button.preset:hover{background:var(--panel2)}
+  .spacer{flex:1}
+  .grid{display:grid;grid-template-columns:minmax(300px,1fr) 320px;gap:14px}
+  .instr{display:grid;grid-template-columns:1fr 300px 220px;gap:14px;margin-top:14px}
+  @media(max-width:920px){.grid{grid-template-columns:1fr}.instr{grid-template-columns:1fr}}
+  canvas{display:block;width:100%;border-radius:8px}
+  #sim{height:430px;background:#0a0e14}
+  #plot{height:210px;background:#0a0e14}
+  #bars{height:210px;background:#0a0e14}
+  .ctrl{margin-bottom:13px}
+  .ctrl label{display:flex;justify-content:space-between;font-weight:600;margin-bottom:5px}
+  .ctrl .val{color:var(--muted);font-variant-numeric:tabular-nums}
+  input[type=range]{width:100%;accent-color:var(--height)}
+  .row{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+  .row input[type=checkbox]{width:16px;height:16px;accent-color:var(--good)}
+  .kp label .val{color:var(--p)} .ki label .val{color:var(--i)} .kd label .val{color:var(--d)}
+  .metrics{display:flex;flex-direction:column;gap:9px}
+  .metric{display:flex;justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:6px}
+  .metric b{font-variant-numeric:tabular-nums}
+  .status{font-weight:700;padding:3px 9px;border-radius:6px;display:inline-block}
+  .legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);font-size:12px;margin-top:8px}
+  .legend span{display:inline-flex;align-items:center;gap:5px}
+  .dot{width:10px;height:10px;border-radius:2px;display:inline-block}
+  details{background:var(--panel);border:1px solid var(--line);border-radius:10px;margin-top:10px;padding:0 14px}
+  details>summary{cursor:pointer;font-weight:700;padding:12px 0;list-style:none}
+  details>summary::-webkit-details-marker{display:none}
+  details>summary::before{content:"▸ ";color:var(--muted)}
+  details[open]>summary::before{content:"▾ "}
+  details .body{padding:0 0 14px;color:#c9d4e0}
+  details code{background:var(--panel2);padding:1px 5px;border-radius:4px;color:#a5d6ff}
+  .teach-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:14px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:13px}
+  .card h3{margin:0 0 6px;font-size:14px}
+  .card.p h3{color:var(--p)} .card.i h3{color:var(--i)} .card.d h3{color:var(--d)}
+  .card p{margin:0 0 6px;color:#c9d4e0;font-size:13px}
+  .tag{font-size:11px;color:var(--muted)}
+  .hint{color:var(--muted);font-size:12px;margin-top:6px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🚁 PID Tuning Sandbox — Drone Altitude Hold</h1>
+  <p class="sub">A drone fights gravity to hover at a target height. The PID controller decides how much thrust to apply each instant. Drag the sliders, hit the presets, and watch how <b style="color:var(--p)">P</b>, <b style="color:var(--i)">I</b>, and <b style="color:var(--d)">D</b> change the behaviour. Click anywhere on the sim to move the target.</p>
+
+  <div class="toolbar">
+    <div class="presets">
+      <button class="preset" data-preset="pOnly">P only</button>
+      <button class="preset" data-preset="pd">PD</button>
+      <button class="preset" data-preset="pi">PI</button>
+      <button class="preset" data-preset="tuned">Tuned PID</button>
+      <button class="preset" data-preset="aggressive">Too aggressive</button>
+      <button class="preset" data-preset="sluggish">Sluggish</button>
+      <button class="preset" data-preset="windup">Windup demo</button>
+    </div>
+    <div class="spacer"></div>
+    <button id="playBtn" class="run">⏸ Pause</button>
+    <button id="stepBtn">⏭ Step</button>
+    <button id="resetBtn">↺ Reset</button>
+  </div>
+
+  <div class="grid">
+    <div class="panel">
+      <canvas id="sim"></canvas>
+      <div class="legend">
+        <span><i class="dot" style="background:var(--height)"></i>Drone height</span>
+        <span><i class="dot" style="background:var(--target)"></i>Target (setpoint)</span>
+        <span><i class="dot" style="background:var(--d)"></i>Thrust plume</span>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Controller</h2>
+      <div class="ctrl kp"><label>Kp — proportional <span class="val" id="KpV"></span></label><input type="range" id="Kp" min="0" max="30" step="0.1"></div>
+      <div class="ctrl ki"><label>Ki — integral <span class="val" id="KiV"></span></label><input type="range" id="Ki" min="0" max="15" step="0.1"></div>
+      <div class="ctrl kd"><label>Kd — derivative <span class="val" id="KdV"></span></label><input type="range" id="Kd" min="0" max="15" step="0.1"></div>
+      <hr style="border-color:var(--line);border-style:solid;margin:14px 0">
+      <h2>Plant &amp; disturbances</h2>
+      <div class="ctrl"><label>Target height <span class="val" id="spV"></span></label><input type="range" id="sp" min="1" max="18" step="0.5"></div>
+      <div class="ctrl"><label>Max thrust (saturation) <span class="val" id="mtV"></span></label><input type="range" id="mt" min="11" max="60" step="0.5"></div>
+      <div class="ctrl"><label>Sensor noise <span class="val" id="noV"></span></label><input type="range" id="no" min="0" max="1" step="0.02"></div>
+      <div class="ctrl"><label>Air drag <span class="val" id="drV"></span></label><input type="range" id="dr" min="0" max="3" step="0.05"></div>
+      <div class="row"><input type="checkbox" id="aw"><label for="aw" style="font-weight:600">Anti-windup (clamp integral when saturated)</label></div>
+      <button id="gustBtn" style="width:100%">💨 Apply downward gust</button>
+      <p class="hint">Hover needs thrust = m·g = 9.81 N. Thrust can't go below 0 (a drone can't push down).</p>
+    </div>
+  </div>
+
+  <div class="instr">
+    <div class="panel">
+      <h2>Response over time</h2>
+      <canvas id="plot"></canvas>
+      <div class="legend">
+        <span><i class="dot" style="background:var(--target)"></i>Setpoint</span>
+        <span><i class="dot" style="background:var(--height)"></i>Height</span>
+        <span><i class="dot" style="background:#314257"></i>±2% settling band</span>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Where the thrust comes from</h2>
+      <canvas id="bars"></canvas>
+      <p class="hint">Live split of the controller output into P + I + D. The total is clamped to [0, max thrust]; the hover line marks m·g.</p>
+    </div>
+    <div class="panel">
+      <h2>Metrics</h2>
+      <div class="metrics">
+        <div class="metric"><span>Status</span><span class="status" id="mStatus">—</span></div>
+        <div class="metric"><span>Steady-state error</span><b id="mSse">—</b></div>
+        <div class="metric"><span>Overshoot</span><b id="mOver">—</b></div>
+        <div class="metric"><span>Rise time (10→90%)</span><b id="mRise">—</b></div>
+        <div class="metric"><span>Settling time (±2%)</span><b id="mSettle">—</b></div>
+        <div class="metric"><span>Current height</span><b id="mH">—</b></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Teaching -->
+  <div class="teach-grid">
+    <div class="card p"><h3>P — Proportional <span class="tag">the present</span></h3>
+      <p>Pushes in proportion to the <b>current error</b>. Big gap → big shove. It's the "spring" pulling the drone toward target.</p>
+      <p><b>Too low:</b> sluggish, weak. <b>Too high:</b> overshoot &amp; oscillation. <b>Alone:</b> always leaves a <i>steady-state error</i> — it needs a leftover gap to keep producing the thrust that cancels gravity.</p>
+    </div>
+    <div class="card i"><h3>I — Integral <span class="tag">the past</span></h3>
+      <p>Accumulates error <b>over time</b>. Even a tiny persistent gap keeps adding up until the output grows enough to close it — this is what kills the steady-state droop.</p>
+      <p><b>Too high:</b> overshoot, slow oscillation, and <i>windup</i> (the integral balloons while thrust is maxed out, then overshoots wildly). Try the Windup demo with anti-windup off vs on.</p>
+    </div>
+    <div class="card d"><h3>D — Derivative <span class="tag">the future</span></h3>
+      <p>Reacts to <b>how fast the error is changing</b>. As the drone races toward target, D eases off early — it's the brakes / shock-absorber that damps overshoot.</p>
+      <p><b>Too high:</b> amplifies sensor noise into jitter (raise the noise slider with high Kd to feel it). Here D acts on the measurement, not the error, to avoid a kick when you move the target.</p>
+    </div>
+  </div>
+
+  <details>
+    <summary>How to tune it — a recipe</summary>
+    <div class="body">
+      <ol>
+        <li>Set <code>Ki = 0</code>, <code>Kd = 0</code>. Raise <code>Kp</code> until the drone reaches the target quickly but starts to <b>oscillate</b>. Notice it settles <i>below</i> target — that gap is steady-state error.</li>
+        <li>Add <code>Kd</code> to <b>damp</b> the oscillation. Increase it until the approach is smooth with little overshoot. (If it gets jittery, you've gone too far — or there's noise.)</li>
+        <li>Add a little <code>Ki</code> to <b>erase the steady-state gap</b>. Keep it small; too much brings back overshoot and slow wobble.</li>
+        <li>Test against disturbances: hit <b>Gust</b>, change the target, add drag. Re-trim if needed.</li>
+      </ol>
+      <p><b>Ziegler–Nichols (classic shortcut):</b> raise Kp alone until you get steady, sustained oscillation — that Kp is the "ultimate gain" K<sub>u</sub> and the oscillation period is T<sub>u</sub>. Then set Kp = 0.6·K<sub>u</sub>, Ki = 1.2·K<sub>u</sub>/T<sub>u</sub>, Kd = 0.075·K<sub>u</sub>·T<sub>u</sub>. It's a starting point, not a final answer.</p>
+    </div>
+  </details>
+
+  <details>
+    <summary>Glossary</summary>
+    <div class="body">
+      <p><b>Setpoint / target:</b> the height you want. <b>Error:</b> setpoint − measured height.</p>
+      <p><b>Rise time:</b> how long to first get most of the way there (10%→90% of the step).</p>
+      <p><b>Overshoot:</b> how far past the target it shoots, as a % of the step.</p>
+      <p><b>Settling time:</b> time until it stays inside a small band (±2%) around the target.</p>
+      <p><b>Steady-state error:</b> the leftover gap once everything settles.</p>
+      <p><b>Oscillation:</b> repeated overshoot/undershoot. <b>Instability:</b> oscillation that grows instead of decaying. <b>Windup:</b> the integral over-accumulating while the actuator is saturated.</p>
+    </div>
+  </details>
+
+  <details>
+    <summary>The maths under the hood</summary>
+    <div class="body">
+      <p>Controller (per timestep): <code>u = Kp·e + Ki·∫e dt − Kd·(dy/dt)</code>, with error <code>e = target − height</code>, then clamped to <code>[0, maxThrust]</code>.</p>
+      <p>Plant (Newton, mass m = 1 kg): <code>a = u/m − g − drag·v</code>, then <code>v += a·dt</code>, <code>y += v·dt</code>, with <code>g = 9.81</code>. Integrated at dt = 5 ms.</p>
+      <p>This is a genuine 2nd-order system, which is exactly why you can see real overshoot, oscillation and damping — not a scripted animation.</p>
+    </div>
+  </details>
+
+  <p class="hint" style="margin-top:14px">Open <code>pid-drone-simulator.html</code> in any browser — it's fully self-contained, no internet needed. Check the browser console for an automatic self-test of the presets.</p>
+</div>
+
+<script>
+(()=>{
+  "use strict";
+  const G = 9.81, MASS = 1.0, WORLD_H = 20, DT = 0.005;
+
+  // ---------- parameters & state ----------
+  const params = { Kp:6, Ki:1.5, Kd:4, setpoint:10, maxThrust:30, noise:0, drag:0.4, antiWindup:true };
+
+  function freshState(){
+    return { y:0, v:0, integral:0, prevMeas:0, t:0,
+             thrust:0, P:0, I:0, D:0, uUnsat:0, saturated:false };
+  }
+  let state = freshState();
+
+  // physics + control: pure-ish, mutates the state passed in. Returns nothing.
+  function physicsStep(s, p, dt, rng){
+    const noise = p.noise>0 ? gaussian(rng)*p.noise : 0;
+    const meas = s.y + noise;
+    const e = p.setpoint - meas;
+    const P = p.Kp * e;
+    const I = p.Ki * s.integral;
+    const dMeas = (meas - s.prevMeas)/dt;     // derivative ON MEASUREMENT
+    const D = -p.Kd * dMeas;
+    const uUnsat = P + I + D;
+    let u = Math.max(0, Math.min(p.maxThrust, uUnsat));
+    const saturated = Math.abs(u - uUnsat) > 1e-9;
+
+    // integral update with optional anti-windup (conditional integration)
+    let integrate = true;
+    if (p.antiWindup && saturated){
+      if (u >= p.maxThrust && e > 0) integrate = false; // already maxed, error wants more
+      else if (u <= 0 && e < 0) integrate = false;      // already at zero, error wants less
+    }
+    if (integrate) s.integral += e*dt;
+
+    const a = u/MASS - G - p.drag*s.v;
+    s.v += a*dt;
+    s.y += s.v*dt;
+    if (s.y < 0){ s.y = 0; if (s.v < 0) s.v = 0; }      // ground
+
+    s.prevMeas = meas;
+    s.thrust = u; s.P = P; s.I = I; s.D = D; s.uUnsat = uUnsat; s.saturated = saturated;
+    s.t += dt;
+  }
+
+  // deterministic-ish gaussian
+  function gaussian(rng){
+    const r = rng || Math.random;
+    let u=0,v=0; while(u===0)u=r(); while(v===0)v=r();
+    return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v);
+  }
+
+  // ---------- metrics episode ----------
+  let ep = null;
+  function startEpisode(y0, target){
+    ep = { t0: state.t, y0, target, step: target-y0,
+           peak: y0, rise10:null, rise90:null,
+           lastOut: 0, band: Math.max(0.02*Math.abs(target),0.05) };
+  }
+  function updateMetrics(){
+    if(!ep) return;
+    const y = state.y, rel = state.t - ep.t0;
+    const dir = Math.sign(ep.step)||1;
+    ep.peak = dir>0 ? Math.max(ep.peak,y) : Math.min(ep.peak,y);
+    if (ep.step!==0){
+      const frac = (y-ep.y0)/ep.step;
+      if (ep.rise10===null && frac>=0.10) ep.rise10 = rel;
+      if (ep.rise90===null && frac>=0.90) ep.rise90 = rel;
+    }
+    if (Math.abs(y-ep.target) > ep.band) ep.lastOut = rel;
+  }
+
+  // ---------- history ----------
+  const PLOT_WIN = 12;            // seconds shown
+  let hist = [];                  // {t,y,sp}
+  let lastPush = -1;
+  function pushHistory(){
+    if (state.t - lastPush < 0.02) return;
+    lastPush = state.t;
+    hist.push({t:state.t, y:state.y, sp:params.setpoint});
+    const cut = state.t - PLOT_WIN - 0.5;
+    while(hist.length && hist[0].t < cut) hist.shift();
+  }
+
+  // ---------- presets ----------
+  const PRESETS = {
+    pOnly:      {Kp:4,  Ki:0,   Kd:0,   drag:0.5,  maxThrust:30, antiWindup:true,  noise:0, setpoint:10},
+    pd:         {Kp:8,  Ki:0,   Kd:5,   drag:0.3,  maxThrust:30, antiWindup:true,  noise:0, setpoint:10},
+    pi:         {Kp:5,  Ki:4,   Kd:0,   drag:0.3,  maxThrust:30, antiWindup:true,  noise:0, setpoint:10},
+    tuned:      {Kp:7,  Ki:2,   Kd:5,   drag:0.3,  maxThrust:30, antiWindup:true,  noise:0, setpoint:10},
+    aggressive: {Kp:30, Ki:0,   Kd:0,   drag:0.05, maxThrust:30, antiWindup:true,  noise:0, setpoint:10},
+    sluggish:   {Kp:1,  Ki:0.2, Kd:0.5, drag:0.5,  maxThrust:30, antiWindup:true,  noise:0, setpoint:10},
+    windup:     {Kp:5,  Ki:5,   Kd:2,   drag:0.3,  maxThrust:13, antiWindup:false, noise:0, setpoint:14},
+  };
+  function applyPreset(name){
+    Object.assign(params, PRESETS[name]);
+    syncInputs();
+    fullReset();
+  }
+
+  // ---------- DOM wiring ----------
+  const $ = id => document.getElementById(id);
+  const inputs = {
+    Kp:$('Kp'), Ki:$('Ki'), Kd:$('Kd'), sp:$('sp'), mt:$('mt'), no:$('no'), dr:$('dr'), aw:$('aw')
+  };
+  function syncInputs(){
+    inputs.Kp.value=params.Kp; inputs.Ki.value=params.Ki; inputs.Kd.value=params.Kd;
+    inputs.sp.value=params.setpoint; inputs.mt.value=params.maxThrust;
+    inputs.no.value=params.noise; inputs.dr.value=params.drag; inputs.aw.checked=params.antiWindup;
+    refreshLabels();
+  }
+  function refreshLabels(){
+    $('KpV').textContent=(+params.Kp).toFixed(1);
+    $('KiV').textContent=(+params.Ki).toFixed(1);
+    $('KdV').textContent=(+params.Kd).toFixed(1);
+    $('spV').textContent=(+params.setpoint).toFixed(1)+' m';
+    $('mtV').textContent=(+params.maxThrust).toFixed(1)+' N';
+    $('noV').textContent=(+params.noise).toFixed(2)+' m';
+    $('drV').textContent=(+params.drag).toFixed(2);
+  }
+  inputs.Kp.addEventListener('input',e=>{params.Kp=+e.target.value;refreshLabels();});
+  inputs.Ki.addEventListener('input',e=>{params.Ki=+e.target.value;refreshLabels();});
+  inputs.Kd.addEventListener('input',e=>{params.Kd=+e.target.value;refreshLabels();});
+  inputs.mt.addEventListener('input',e=>{params.maxThrust=+e.target.value;refreshLabels();});
+  inputs.no.addEventListener('input',e=>{params.noise=+e.target.value;refreshLabels();});
+  inputs.dr.addEventListener('input',e=>{params.drag=+e.target.value;refreshLabels();});
+  inputs.aw.addEventListener('change',e=>{params.antiWindup=e.target.checked;});
+  inputs.sp.addEventListener('input',e=>{params.setpoint=+e.target.value;refreshLabels();startEpisode(state.y,params.setpoint);});
+
+  document.querySelectorAll('button.preset').forEach(b=>{
+    b.addEventListener('click',()=>applyPreset(b.dataset.preset));
+  });
+  $('gustBtn').addEventListener('click',()=>{ state.v -= 4; });
+
+  let running = true;
+  const playBtn = $('playBtn');
+  playBtn.addEventListener('click',()=>{
+    running=!running;
+    playBtn.textContent = running ? '⏸ Pause' : '▶ Play';
+  });
+  $('stepBtn').addEventListener('click',()=>{ for(let i=0;i<20;i++){physicsStep(state,params,DT);pushHistory();updateMetrics();} });
+  $('resetBtn').addEventListener('click',fullReset);
+
+  function fullReset(){
+    state = freshState();
+    hist = []; lastPush = -1;
+    startEpisode(0, params.setpoint);
+  }
+
+  // click on sim to move target
+  const sim = $('sim');
+  sim.addEventListener('click',ev=>{
+    const r = sim.getBoundingClientRect();
+    const frac = 1 - (ev.clientY - r.top)/r.height;
+    let h = Math.max(1, Math.min(18, frac*WORLD_H));
+    params.setpoint = Math.round(h*2)/2;
+    syncInputs(); startEpisode(state.y, params.setpoint);
+  });
+
+  // ---------- canvases ----------
+  const plot=$('plot'), bars=$('bars');
+  function setup(c){
+    const dpr = window.devicePixelRatio||1;
+    const r = c.getBoundingClientRect();
+    c._w=r.width; c._h=r.height;
+    c.width=r.width*dpr; c.height=r.height*dpr;
+    const ctx=c.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0);
+    return ctx;
+  }
+  let simCtx, plotCtx, barsCtx;
+  function resizeAll(){ simCtx=setup(sim); plotCtx=setup(plot); barsCtx=setup(bars); }
+  window.addEventListener('resize',resizeAll);
+
+  // ---------- drawing ----------
+  function drawSim(){
+    const ctx=simCtx, W=sim._w, H=sim._h, pad=24;
+    const groundY=H-pad, topY=pad, usable=groundY-topY;
+    const m2y = m => groundY - (m/WORLD_H)*usable;
+    ctx.clearRect(0,0,W,H);
+    // sky
+    const sky=ctx.createLinearGradient(0,0,0,H);
+    sky.addColorStop(0,'#0c1830'); sky.addColorStop(1,'#0a0e14');
+    ctx.fillStyle=sky; ctx.fillRect(0,0,W,H);
+    // altitude ticks
+    ctx.font='11px system-ui'; ctx.textAlign='left';
+    for(let m=0;m<=WORLD_H;m+=5){
+      const y=m2y(m); ctx.strokeStyle='#1a2434'; ctx.beginPath();ctx.moveTo(34,y);ctx.lineTo(W,y);ctx.stroke();
+      ctx.fillStyle='#54637a'; ctx.fillText(m+'m',6,y+4);
+    }
+    // ground
+    ctx.fillStyle='#1b2433'; ctx.fillRect(0,groundY,W,pad);
+    ctx.strokeStyle='#2f3e54';ctx.beginPath();ctx.moveTo(0,groundY);ctx.lineTo(W,groundY);ctx.stroke();
+    // target line
+    const ty=m2y(params.setpoint);
+    ctx.strokeStyle='#fbbf24'; ctx.setLineDash([8,6]); ctx.lineWidth=2;
+    ctx.beginPath();ctx.moveTo(34,ty);ctx.lineTo(W,ty);ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle='#fbbf24'; ctx.textAlign='right';
+    ctx.fillText('target '+params.setpoint.toFixed(1)+'m',W-6,ty-6); ctx.textAlign='left';
+    // drone
+    const dy=m2y(state.y), cx=W*0.5;
+    // thrust plume
+    const plume=Math.max(0,state.thrust)/Math.max(params.maxThrust,1);
+    if(plume>0.01){
+      const g=ctx.createLinearGradient(0,dy+10,0,dy+10+plume*70);
+      g.addColorStop(0,'rgba(244,114,182,0.9)'); g.addColorStop(1,'rgba(244,114,182,0)');
+      ctx.fillStyle=g;
+      ctx.beginPath();ctx.moveTo(cx-12,dy+10);ctx.lineTo(cx+12,dy+10);
+      ctx.lineTo(cx+6,dy+10+plume*70);ctx.lineTo(cx-6,dy+10+plume*70);ctx.closePath();ctx.fill();
+    }
+    // body
+    ctx.fillStyle='#38bdf8'; ctx.strokeStyle='#bae6fd';ctx.lineWidth=2;
+    roundRect(ctx,cx-22,dy-9,44,18,5); ctx.fill();
+    // rotors
+    ctx.strokeStyle='#7dd3fc';ctx.lineWidth=3;
+    ctx.beginPath();ctx.moveTo(cx-34,dy-9);ctx.lineTo(cx-10,dy-9);
+    ctx.moveTo(cx+10,dy-9);ctx.lineTo(cx+34,dy-9);ctx.stroke();
+    ctx.fillStyle='#bae6fd';
+    ctx.beginPath();ctx.arc(cx-34,dy-9,3,0,7);ctx.arc(cx+34,dy-9,3,0,7);ctx.fill();
+    // height readout
+    ctx.fillStyle='#e6edf3';ctx.font='bold 13px system-ui';ctx.textAlign='center';
+    ctx.fillText(state.y.toFixed(2)+' m',cx,dy-16); ctx.textAlign='left';
+  }
+
+  function drawPlot(){
+    const ctx=plotCtx, W=plot._w, H=plot._h, padL=30, padB=18, padT=10, padR=8;
+    ctx.clearRect(0,0,W,H);
+    const x0=padL, x1=W-padR, y0=H-padB, y1=padT;
+    const tNow=state.t, tMin=tNow-PLOT_WIN;
+    const yMax=WORLD_H;
+    const tx=t=>x0+((t-tMin)/PLOT_WIN)*(x1-x0);
+    const vy=v=>y0-(v/yMax)*(y0-y1);
+    // grid
+    ctx.strokeStyle='#16202e';ctx.lineWidth=1;ctx.font='10px system-ui';ctx.fillStyle='#54637a';
+    for(let m=0;m<=WORLD_H;m+=5){const y=vy(m);ctx.beginPath();ctx.moveTo(x0,y);ctx.lineTo(x1,y);ctx.stroke();ctx.fillText(m,4,y+3);}
+    // settling band
+    if(ep){
+      const yb1=vy(ep.target+ep.band), yb2=vy(ep.target-ep.band);
+      ctx.fillStyle='rgba(49,66,87,0.5)';ctx.fillRect(x0,yb1,x1-x0,yb2-yb1);
+    }
+    // setpoint + height curves
+    const draw=(key,color,dash)=>{
+      ctx.strokeStyle=color;ctx.lineWidth=2;ctx.setLineDash(dash||[]);ctx.beginPath();
+      let started=false;
+      for(const pt of hist){ if(pt.t<tMin)continue; const X=tx(pt.t),Y=vy(pt[key]);
+        if(!started){ctx.moveTo(X,Y);started=true;}else ctx.lineTo(X,Y);}
+      ctx.stroke();ctx.setLineDash([]);
+    };
+    draw('sp','#fbbf24',[7,5]);
+    draw('y','#38bdf8');
+    // axis
+    ctx.strokeStyle='#2a3140';ctx.beginPath();ctx.moveTo(x0,y0);ctx.lineTo(x1,y0);ctx.stroke();
+  }
+
+  function drawBars(){
+    const ctx=barsCtx, W=bars._w, H=bars._h;
+    ctx.clearRect(0,0,W,H);
+    const rows=[['P',state.P,'#34d399'],['I',state.I,'#60a5fa'],['D',state.D,'#f472b6'],['Σ → thrust',state.thrust,'#e6edf3']];
+    const padL=64, padR=14, x0=padL, x1=W-padR;
+    const scale=Math.max(params.maxThrust, Math.abs(state.P),Math.abs(state.I),Math.abs(state.D),12);
+    const zx = x0 + (0.5)*(x1-x0);                 // zero at centre
+    const v2x = v => zx + (v/scale)*((x1-x0)/2);
+    const rowH=(H-16)/rows.length;
+    ctx.font='12px system-ui';
+    // hover & max markers
+    const hoverX=v2x(MASS*G);
+    ctx.strokeStyle='rgba(251,191,36,0.6)';ctx.setLineDash([4,4]);
+    ctx.beginPath();ctx.moveTo(hoverX,4);ctx.lineTo(hoverX,H-4);ctx.stroke();ctx.setLineDash([]);
+    ctx.fillStyle='rgba(251,191,36,0.8)';ctx.textAlign='center';ctx.fillText('hover',hoverX,12);
+    rows.forEach((r,i)=>{
+      const cy=12+i*rowH+rowH/2;
+      // zero line
+      ctx.strokeStyle='#2a3140';ctx.beginPath();ctx.moveTo(zx,cy-rowH/2+4);ctx.lineTo(zx,cy+rowH/2-4);ctx.stroke();
+      const bx=v2x(r[1]); const bh=Math.min(rowH-14,22);
+      ctx.fillStyle=r[2];
+      const left=Math.min(zx,bx), w=Math.abs(bx-zx);
+      ctx.fillRect(left,cy-bh/2,Math.max(w,1),bh);
+      ctx.fillStyle='#c9d4e0';ctx.textAlign='right';ctx.fillText(r[0],padL-8,cy+4);
+      ctx.fillStyle='#8b949e';ctx.textAlign='left';
+      ctx.fillText(r[1].toFixed(1)+' N', x1-46, cy-rowH/2+12);
+    });
+    ctx.textAlign='left';
+  }
+
+  function roundRect(ctx,x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();}
+
+  // ---------- metrics readout ----------
+  function statusOf(){
+    if(!isFinite(state.y)||Math.abs(state.v)>200||Math.abs(state.y)>200) return ['UNSTABLE','var(--bad)'];
+    const win=hist.filter(p=>p.t>=state.t-3);
+    if(win.length<5) return ['—','var(--muted)'];
+    let mn=Infinity,mx=-Infinity; for(const p of win){mn=Math.min(mn,p.y);mx=Math.max(mx,p.y);}
+    const amp=mx-mn, band=ep?ep.band:0.2;
+    if(amp<band*1.5) return ['STABLE','var(--good)'];
+    // growing vs decaying
+    const half=win.length>>1;
+    let a1=0,a2=0,mn1=Infinity,mx1=-Infinity,mn2=Infinity,mx2=-Infinity;
+    win.forEach((p,k)=>{ if(k<half){mn1=Math.min(mn1,p.y);mx1=Math.max(mx1,p.y);}else{mn2=Math.min(mn2,p.y);mx2=Math.max(mx2,p.y);}});
+    a1=mx1-mn1;a2=mx2-mn2;
+    if(a2>a1*1.08) return ['UNSTABLE','var(--bad)'];
+    if(a2<a1*0.85) return ['SETTLING','var(--warn)'];
+    return ['OSCILLATING','var(--warn)'];
+  }
+  function updateReadout(){
+    const sEl=$('mStatus'); const [txt,col]=statusOf();
+    sEl.textContent=txt; sEl.style.background=col; sEl.style.color='#0e1117';
+    $('mSse').textContent=(params.setpoint-state.y).toFixed(2)+' m';
+    $('mH').textContent=state.y.toFixed(2)+' m';
+    if(ep){
+      const dir=Math.sign(ep.step)||1;
+      const ov= ep.step!==0 ? Math.max(0,(dir>0?ep.peak-ep.target:ep.target-ep.peak)/Math.abs(ep.step)*100):0;
+      $('mOver').textContent=ov.toFixed(1)+' %';
+      $('mRise').textContent=(ep.rise10!==null&&ep.rise90!==null)?(ep.rise90-ep.rise10).toFixed(2)+' s':'—';
+      const settled=(state.t-ep.t0)-ep.lastOut>1.0;
+      $('mSettle').textContent= settled? ep.lastOut.toFixed(2)+' s' : '— (not settled)';
+    }
+  }
+
+  // ---------- main loop ----------
+  let last=performance.now(), acc=0, speed=1;
+  function frame(now){
+    const real=Math.min(0.05,(now-last)/1000); last=now;
+    if(running){
+      acc+=real*speed; let n=0;
+      while(acc>=DT && n<4000){ physicsStep(state,params,DT); pushHistory(); updateMetrics(); acc-=DT; n++; }
+    }
+    drawSim(); drawPlot(); drawBars(); updateReadout();
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- headless self-test ----------
+  function selfTest(){
+    const dur=28;
+    function run(p){
+      const s=freshState(); const pr=Object.assign({},params,p);
+      let peak=0;
+      const n=Math.round(dur/DT);
+      for(let i=0;i<n;i++){ physicsStep(s,pr,DT); peak=Math.max(peak,s.y); }
+      return {final:+s.y.toFixed(2), sse:+(pr.setpoint-s.y).toFixed(2),
+              peak:+peak.toFixed(2), tgt:pr.setpoint};
+    }
+    const out={};
+    for(const k in PRESETS) out[k]=run(PRESETS[k]);
+    console.log('%cPID self-test (settled values after 28s)','font-weight:bold;color:#38bdf8');
+    console.table(out);
+    console.log('Sanity: P-only sse should be >0 (droops below target):', out.pOnly.sse, out.pOnly.sse>0.3?'✓':'✗');
+    console.log('Sanity: Tuned PID sse ≈ 0 (lands on target):', out.tuned.sse, Math.abs(out.tuned.sse)<0.2?'✓':'✗');
+    console.log('Sanity: PD sse should be >0 (no I, droops):', out.pd.sse, out.pd.sse>0.3?'✓':'✗');
+    console.log('Sanity: Windup overshoots target', out.windup.tgt, 'peak=', out.windup.peak, out.windup.peak>out.windup.tgt*1.15?'✓ big overshoot':'·');
+  }
+
+  // ---------- boot ----------
+  syncInputs(); fullReset(); resizeAll();
+  selfTest();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
